@@ -1,0 +1,62 @@
+{
+	"geode": "6.0.0",
+	"gd": {
+		"win": "2.2091",
+		"android32": "2.2091",
+		"android64": "2.2091",
+		"mac": "2.2091",
+		"ios": "2.2091"
+	},
+	"version": "v1.0.0",
+	"id": "yourname.gdbot",
+	"name": "GD Bot",
+	"developer": "yourname",
+	"description": "Frame-exact macro recorder and replayer with speedhack and checkpoint-aware recording.",
+	"settings": {
+		"mode": {
+			"type": "string",
+			"name": "Mode",
+			"description": "Off, Record or Replay. Applies the next time you enter a level.",
+			"default": "Off",
+			"one-of": [
+				"Off",
+				"Record",
+				"Replay"
+			]
+		},
+		"macro-name": {
+			"type": "string",
+			"name": "Macro name",
+			"description": "File name (letters, numbers, - and _). Saved in this mod's save folder under macros/.",
+			"default": "macro1"
+		},
+		"speedhack": {
+			"type": "float",
+			"name": "Speedhack",
+			"description": "Game speed multiplier. 1.0 is normal. Also editable in the in-level panel.",
+			"default": 1.0,
+			"min": 0.01,
+			"max": 10.0
+		},
+		"correction": {
+			"type": "bool",
+			"name": "Position/velocity correction",
+			"description": "During replay, snap the player back to the recorded X/Y position and velocity if it drifts.",
+			"default": true
+		},
+		"tolerance": {
+			"type": "float",
+			"name": "Correction tolerance",
+			"description": "Max allowed position drift (in units) before correction kicks in.",
+			"default": 0.01,
+			"min": 0.0,
+			"max": 5.0
+		},
+		"autosave": {
+			"type": "bool",
+			"name": "Autosave",
+			"description": "Automatically save the macro while recording, on death, on level complete and on quit.",
+			"default": true
+		}
+	}
+}
