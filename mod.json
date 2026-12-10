@@ -8,10 +8,10 @@
 		"ios": "2.2091"
 	},
 	"version": "v1.0.0",
-	"id": "yourname.gdbot",
+	"id": "teto.gdbot",
 	"name": "GD Bot",
-	"developer": "yourname",
-	"description": "Frame-exact macro recorder and replayer with speedhack and checkpoint-aware recording.",
+	"developer": "TinyZoink",
+	"description": "hmm",
 	"settings": {
 		"mode": {
 			"type": "string",
