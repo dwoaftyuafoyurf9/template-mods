@@ -1,0 +1,516 @@
+// GD Bot core: macro format, bot state, actions, import/export.  (Geode v6 / GD 2.2091)
+#pragma once
+
+#include <Geode/Geode.hpp>
+#include <Geode/utils/async.hpp>
+#include <asp/fs.hpp>
+
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <optional>
+#include <string>
+#include <vector>
+
+using namespace geode::prelude;
+
+namespace gdbot {
+
+    // Whatever path type Geode v6 uses (asp::fs::Path)
+    using FsPath = std::remove_cvref_t<decltype(Mod::get()->getSaveDir())>;
+
+    enum class Mode { Off, Record, Replay };
+
+    inline constexpr uint32_t kMagic = 0x4D424447; // "GDBM"
+    inline constexpr uint16_t kVersion = 3;
+    inline constexpr uint8_t kFlagNoclip = 1;
+
+    struct Input {
+        uint32_t frame = 0;
+        uint8_t button = 1;
+        bool down = false;
+        bool p1 = true;
+    };
+
+    struct PState {
+        double x = 0, y = 0, xVel = 0, yVel = 0;
+        float rot = 0;
+    };
+
+    struct FrameRec {
+        PState p1, p2;
+    };
+
+    // Inputs are stored on their exact absolute physics frame. Player state is sampled every
+    // `stride` steps (stride 1 up to ~480 TPS) so macros at 6000 / 5M TPS stay a sane size.
+    struct Macro {
+        uint32_t levelID = 0;
+        uint32_t startFrame = 0;
+        float speed = 1.f;
+        float tps = 240.f;
+        uint32_t stride = 1;
+        uint8_t flags = 0;
+        std::vector<Input> inputs;
+        std::vector<FrameRec> frames; // frames[i] = state after step (startFrame + i * stride)
+
+        bool usedNoclip() const { return flags & kFlagNoclip; }
+        uint32_t presses() const {
+            return (uint32_t)std::count_if(inputs.begin(), inputs.end(), [](Input const& i) { return i.down; });
+        }
+        uint32_t releases() const {
+            return (uint32_t)std::count_if(inputs.begin(), inputs.end(), [](Input const& i) { return !i.down; });
+        }
+        uint32_t endFrame() const { return startFrame + (uint32_t)frames.size() * stride; }
+        bool hasSample(uint32_t f) const {
+            return f >= startFrame && (f - startFrame) % stride == 0 && (f - startFrame) / stride < frames.size();
+        }
+        size_t firstInputAt(uint32_t f) const {
+            return std::lower_bound(inputs.begin(), inputs.end(), f,
+                [](Input const& i, uint32_t fr) { return i.frame < fr; }) - inputs.begin();
+        }
+        // We resume AT step f, so everything from f onward gets re-recorded.
+        void truncate(uint32_t f) {
+            if (f <= startFrame) {
+                inputs.clear();
+                frames.clear();
+                startFrame = f;
+                return;
+            }
+            inputs.resize(firstInputAt(f));
+            size_t keep = (f - startFrame + stride - 1) / stride;
+            if (frames.size() > keep) frames.resize(keep);
+        }
+    };
+
+    inline uint32_t strideFor(float tps) {
+        return std::max<uint32_t>(1, (uint32_t)std::lround(tps / 480.f));
+    }
+
+    // ---- tiny binary (de)serializer -------------------------------------------------
+    struct Writer {
+        std::vector<uint8_t> b;
+        template <class T> void put(T v) {
+            auto p = reinterpret_cast<uint8_t const*>(&v);
+            b.insert(b.end(), p, p + sizeof(T));
+        }
+    };
+    struct Reader {
+        std::vector<uint8_t> const& b;
+        size_t i = 0;
+        bool ok = true;
+        template <class T> T get() {
+            T v{};
+            if (i + sizeof(T) > b.size()) { ok = false; return v; }
+            std::memcpy(&v, &b[i], sizeof(T));
+            i += sizeof(T);
+            return v;
+        }
+    };
+    inline void putState(Writer& w, PState const& s) {
+        w.put<double>(s.x); w.put<double>(s.y);
+        w.put<double>(s.xVel); w.put<double>(s.yVel);
+        w.put<float>(s.rot);
+    }
+    inline PState getState(Reader& r) {
+        PState s;
+        s.x = r.get<double>(); s.y = r.get<double>();
+        s.xVel = r.get<double>(); s.yVel = r.get<double>();
+        s.rot = r.get<float>();
+        return s;
+    }
+
+    inline std::string cleanName(std::string n) {
+        for (auto& c : n) {
+            if (!(std::isalnum((unsigned char)c) || c == '_' || c == '-')) c = '_';
+        }
+        if (n.empty()) n = "macro";
+        return n;
+    }
+
+    // ---- speedhack (cached; settings are never read per frame) --------------------------
+    inline std::atomic<float> g_speed{1.f};
+    inline float clampSpeed(double s) { return (float)std::clamp(s, 0.05, 10.0); }
+    inline void setSpeed(float s) {
+        s = clampSpeed(s);
+        g_speed = s;
+        (void)Mod::get()->setSettingValue<double>("speedhack", (double)s);
+    }
+
+    inline void note(std::string const& s, NotificationIcon icon = NotificationIcon::Info) {
+        Notification::create(s, icon)->show();
+    }
+
+    // ---- global bot state -------------------------------------------------------------
+    struct Bot {
+        // settings
+        bool correction = true;
+        double tolerance = 0.01;
+        bool autosave = true;
+        bool showStatus = false;
+        // hacks (persisted)
+        bool noclip = false;
+        bool tpsOn = false;
+        float tps = 240.f;
+        bool acOn = false;
+        bool acHold = true; // only click while the player holds the button
+        double acHoldMs = 15.0;
+        double acRelMs = 3.0;
+        // run state
+        Mode mode = Mode::Off;
+        Macro macro;
+        std::string name = "macro1";
+        std::string err;
+        uint32_t levelID = 0;
+        uint32_t stepFrame = 0;
+        bool inStep = false;
+        size_t cursor = 0;
+        bool injecting = false;
+        bool verifyStart = false;
+        uint32_t corrections = 0;
+        uint32_t lateInputs = 0;
+        uint32_t sinceSave = 0;
+        int lastCpCount = 0;
+        bool respawnQueued = false;
+        // autoclicker state
+        bool acDown = false;
+        bool acInject = false;
+        bool userHeld = false;
+        double acTimer = 0;
+
+        static Bot& get() { static Bot b; return b; }
+
+        float effectiveTps() const {
+            if (mode == Mode::Replay) return macro.tps;
+            return tpsOn ? tps : 240.f;
+        }
+        bool noclipNow() const {
+            return noclip || (mode == Mode::Replay && macro.usedNoclip());
+        }
+
+        FsPath pathFor(std::string const& n) {
+            auto dir = Mod::get()->getSaveDir() / "macros";
+            (void)utils::file::createDirectoryAll(dir);
+            return dir / (cleanName(n) + ".gdbm");
+        }
+
+        std::vector<std::string> listMacros() {
+            std::vector<std::string> out;
+            auto dir = Mod::get()->getSaveDir() / "macros";
+            auto res = utils::file::readDirectory(dir);
+            if (res.isErr()) return out;
+            for (auto const& p : res.unwrap()) {
+                auto ext = p.extension(); // std::optional<std::string_view> in v6
+                if (!ext || (*ext != ".gdbm" && *ext != "gdbm")) continue;
+                auto st = p.stem();
+                if (st) out.push_back(std::string(*st));
+            }
+            std::sort(out.begin(), out.end());
+            return out;
+        }
+
+        bool deleteMacro(std::string const& n) {
+            return asp::fs::remove(pathFor(n)).isOk();
+        }
+
+        void loadHacks() {
+            auto m = Mod::get();
+            noclip = m->getSavedValue<bool>("noclip", false);
+            tpsOn = m->getSavedValue<bool>("tps-on", false);
+            tps = (float)m->getSavedValue<double>("tps", 240.0);
+            acOn = m->getSavedValue<bool>("ac-on", false);
+            acHold = m->getSavedValue<bool>("ac-hold-mode", true);
+            acHoldMs = m->getSavedValue<double>("ac-hold-ms", 15.0);
+            acRelMs = m->getSavedValue<double>("ac-rel-ms", 3.0);
+        }
+
+        void begin(GJGameLevel* level) {
+            macro = Macro{};
+            cursor = 0; corrections = 0; lateInputs = 0; stepFrame = 0; sinceSave = 0;
+            inStep = false; injecting = false; verifyStart = false; respawnQueued = false;
+            lastCpCount = 0; acDown = false; acInject = false; userHeld = false; acTimer = 0;
+
+            loadHacks();
+            correction = Mod::get()->getSettingValue<bool>("correction");
+            tolerance = Mod::get()->getSettingValue<double>("tolerance");
+            autosave = Mod::get()->getSettingValue<bool>("autosave");
+            showStatus = Mod::get()->getSettingValue<bool>("show-status");
+            name = Mod::get()->getSettingValue<std::string>("macro-name");
+            g_speed = clampSpeed(Mod::get()->getSettingValue<double>("speedhack"));
+            levelID = level ? (uint32_t)level->m_levelID.value() : 0;
+
+            auto m = Mod::get()->getSettingValue<std::string>("mode");
+            mode = m == "Record" ? Mode::Record : (m == "Replay" ? Mode::Replay : Mode::Off);
+            if (mode == Mode::Record) {
+                startMacro();
+            }
+            else if (mode == Mode::Replay) {
+                if (load(true)) verifyStart = true;
+                else mode = Mode::Off;
+            }
+        }
+
+        void startMacro() {
+            macro = Macro{};
+            macro.levelID = levelID;
+            macro.speed = g_speed;
+            macro.tps = tpsOn ? tps : 240.f;
+            macro.stride = strideFor(macro.tps);
+            macro.flags = noclip ? kFlagNoclip : 0;
+        }
+
+        // ---- (de)serialization ----
+        std::vector<uint8_t> serialize(Macro const& m) const {
+            Writer w;
+            w.put<uint32_t>(kMagic);
+            w.put<uint16_t>(kVersion);
+            w.put<uint32_t>(m.levelID);
+            w.put<uint32_t>(m.startFrame);
+            w.put<float>(m.speed);
+            w.put<float>(m.tps);
+            w.put<uint32_t>(m.stride);
+            w.put<uint8_t>(m.flags);
+            w.put<uint32_t>(m.presses());
+            w.put<uint32_t>(m.releases());
+            w.put<uint32_t>((uint32_t)m.frames.size());
+            w.put<uint32_t>((uint32_t)m.inputs.size());
+            for (auto const& i : m.inputs) {
+                w.put<uint32_t>(i.frame);
+                w.put<uint8_t>(i.button);
+                w.put<uint8_t>(i.down ? 1 : 0);
+                w.put<uint8_t>(i.p1 ? 1 : 0);
+            }
+            for (auto const& f : m.frames) {
+                putState(w, f.p1);
+                putState(w, f.p2);
+            }
+            return std::move(w.b);
+        }
+
+        static bool parse(std::vector<uint8_t> const& bytes, Macro& out, std::string& err) {
+            Reader r{bytes};
+            if (r.get<uint32_t>() != kMagic || r.get<uint16_t>() != kVersion) {
+                err = "not a GDBot macro (or wrong version)";
+                return false;
+            }
+            Macro m;
+            m.levelID = r.get<uint32_t>();
+            m.startFrame = r.get<uint32_t>();
+            m.speed = r.get<float>();
+            m.tps = r.get<float>();
+            m.stride = std::max<uint32_t>(1, r.get<uint32_t>());
+            m.flags = r.get<uint8_t>();
+            uint32_t presses = r.get<uint32_t>();
+            uint32_t releases = r.get<uint32_t>();
+            uint32_t frameCount = r.get<uint32_t>();
+            uint32_t inputCount = r.get<uint32_t>();
+            if (!r.ok || inputCount > 100'000'000 || frameCount > 100'000'000) { err = "corrupt macro"; return false; }
+            m.inputs.resize(inputCount);
+            for (auto& i : m.inputs) {
+                i.frame = r.get<uint32_t>();
+                i.button = r.get<uint8_t>();
+                i.down = r.get<uint8_t>() != 0;
+                i.p1 = r.get<uint8_t>() != 0;
+            }
+            m.frames.resize(frameCount);
+            for (auto& f : m.frames) {
+                f.p1 = getState(r);
+                f.p2 = getState(r);
+            }
+            if (!r.ok) { err = "macro file truncated"; return false; }
+            if (m.presses() != presses || m.releases() != releases) { err = "integrity check failed"; return false; }
+            out = std::move(m);
+            return true;
+        }
+
+        std::optional<std::vector<uint8_t>> readBytes(std::string const& n) {
+            auto res = utils::file::readBinary(pathFor(n));
+            if (res.isErr()) return std::nullopt;
+            return res.unwrap();
+        }
+
+        bool save() {
+            if (macro.frames.empty()) { err = "nothing to save"; return false; }
+            macro.levelID = levelID;
+            auto res = utils::file::writeBinary(pathFor(name), serialize(macro));
+            if (res.isErr()) { err = "failed to write file"; return false; }
+            return true;
+        }
+
+        // checkLevel=false lets the Macros tab load a macro for any level (replay re-checks)
+        bool load(bool checkLevel) {
+            auto bytes = readBytes(name);
+            if (!bytes) { err = "macro file not found"; return false; }
+            Macro m;
+            if (!parse(*bytes, m, err)) return false;
+            if (checkLevel && m.levelID != levelID) { err = "macro is for a different level"; return false; }
+            macro = std::move(m);
+            cursor = 0;
+            return true;
+        }
+
+        void finish() {
+            if (mode == Mode::Record && autosave && !macro.frames.empty()) {
+                bool ok = save();
+                note(ok ? "GDBot: macro saved" : "GDBot: autosave FAILED",
+                    ok ? NotificationIcon::Success : NotificationIcon::Error);
+            }
+            else if (mode == Mode::Replay) {
+                log::info("GDBot: replay finished, {} corrections, {} late inputs", corrections, lateInputs);
+            }
+        }
+    };
+
+    // ---- actions used by the UI --------------------------------------------------------
+    namespace act {
+        inline void resumeGame() {
+            if (auto scene = CCDirector::get()->getRunningScene()) {
+                if (auto p = scene->getChildByType<PauseLayer>(0)) p->onResume(nullptr);
+            }
+        }
+
+        inline void stop() {
+            auto& b = Bot::get();
+            if (b.mode == Mode::Record && b.autosave && !b.macro.frames.empty()) b.save();
+            b.mode = Mode::Off;
+            b.injecting = false;
+        }
+
+        inline bool record() {
+            auto pl = PlayLayer::get();
+            if (!pl) return false;
+            auto& b = Bot::get();
+            if (b.mode == Mode::Record) { stop(); note("GDBot: recording stopped"); return false; }
+            b.startMacro();
+            b.cursor = 0; b.corrections = 0; b.sinceSave = 0;
+            b.mode = Mode::Record;
+            pl->resetLevel(); // respawns at the last checkpoint (or the start); macro begins there
+            return true;
+        }
+
+        inline bool replay() {
+            auto pl = PlayLayer::get();
+            if (!pl) return false;
+            auto& b = Bot::get();
+            if (b.mode == Mode::Replay) { stop(); note("GDBot: replay stopped"); return false; }
+            if (b.macro.frames.empty() && !b.load(false)) {
+                note("GDBot: " + b.err, NotificationIcon::Error);
+                return false;
+            }
+            if (b.macro.levelID != b.levelID) {
+                note("GDBot: this macro is for a different level", NotificationIcon::Error);
+                return false;
+            }
+            b.mode = Mode::Replay;
+            b.cursor = 0; b.corrections = 0; b.lateInputs = 0;
+            b.verifyStart = true;
+            pl->resetLevel();
+            return true;
+        }
+
+        inline bool cont() {
+            auto pl = PlayLayer::get();
+            if (!pl) return false;
+            auto& b = Bot::get();
+            if (b.macro.frames.empty()) return record();
+            uint32_t cur = (uint32_t)pl->m_gameState.m_currentProgress;
+            if (cur < b.macro.startFrame || cur > b.macro.endFrame()) {
+                note("GDBot: you're outside the recorded frames", NotificationIcon::Warning);
+                return false;
+            }
+            b.macro.truncate(cur);
+            b.cursor = b.macro.inputs.size();
+            b.sinceSave = 0;
+            b.mode = Mode::Record;
+            note("GDBot: continuing recording");
+            return true;
+        }
+
+        inline void saveNow() {
+            auto& b = Bot::get();
+            if (b.save()) note("GDBot: saved " + b.name + ".gdbm", NotificationIcon::Success);
+            else note("GDBot: " + b.err, NotificationIcon::Error);
+        }
+
+        inline void loadNamed(std::string const& n) {
+            auto& b = Bot::get();
+            b.name = n;
+            (void)Mod::get()->setSettingValue<std::string>("macro-name", n);
+            if (b.mode != Mode::Off) stop();
+            if (b.load(false)) {
+                note(fmt::format("GDBot: loaded {} ({} frames, {} TPS)", n, b.macro.frames.size(), b.macro.tps),
+                    NotificationIcon::Success);
+            }
+            else note("GDBot: " + b.err, NotificationIcon::Error);
+        }
+
+        inline void clear() {
+            auto& b = Bot::get();
+            b.macro = Macro{};
+            b.macro.levelID = b.levelID;
+            b.cursor = 0; b.corrections = 0;
+            note("GDBot: macro cleared");
+        }
+
+        inline void setNoclip(bool v) {
+            auto& b = Bot::get();
+            b.noclip = v;
+            Mod::get()->setSavedValue<bool>("noclip", v);
+            if (v && b.mode == Mode::Record) b.macro.flags |= kFlagNoclip;
+        }
+
+        // ---- import / export through the OS file picker ----
+        inline void exportMacro(std::string const& n) {
+            auto& b = Bot::get();
+            auto bytes = b.readBytes(n);
+            if (!bytes) { note("GDBot: couldn't read " + n, NotificationIcon::Error); return; }
+            utils::file::FilePickOptions opts;
+            opts.defaultPath = b.pathFor(n);
+            async::spawn(
+                utils::file::pick(utils::file::PickMode::SaveFile, opts),
+                [data = std::move(*bytes)](Result<std::optional<FsPath>> res) {
+                    if (res.isErr()) { note("GDBot: export cancelled/failed", NotificationIcon::Error); return; }
+                    auto opt = res.unwrap();
+                    if (!opt) return; // user cancelled
+                    auto w = utils::file::writeBinary(*opt, data);
+                    note(w.isOk() ? "GDBot: macro exported" : "GDBot: export failed",
+                        w.isOk() ? NotificationIcon::Success : NotificationIcon::Error);
+                });
+        }
+
+        inline void importMacro(std::function<void()> done) {
+            async::spawn(
+                utils::file::pick(utils::file::PickMode::OpenFile, utils::file::FilePickOptions{}),
+                [done](Result<std::optional<FsPath>> res) {
+                    if (res.isErr()) { note("GDBot: import failed", NotificationIcon::Error); return; }
+                    auto opt = res.unwrap();
+                    if (!opt) return;
+                    auto r = utils::file::readBinary(*opt);
+                    if (r.isErr()) { note("GDBot: couldn't read that file", NotificationIcon::Error); return; }
+                    std::vector<uint8_t> bytes = r.unwrap();
+                    Macro m;
+                    std::string err;
+                    if (!Bot::parse(bytes, m, err)) { note("GDBot: " + err, NotificationIcon::Error); return; }
+
+                    auto& b = Bot::get();
+                    std::string stem = "imported";
+                    if (auto s = opt->stem()) stem = std::string(*s);
+                    stem = cleanName(stem);
+                    auto existing = b.listMacros();
+                    std::string nm = stem;
+                    for (int i = 1; std::find(existing.begin(), existing.end(), nm) != existing.end(); i++) {
+                        nm = fmt::format("{}_{}", stem, i);
+                    }
+                    auto w = utils::file::writeBinary(b.pathFor(nm), bytes);
+                    note(w.isOk() ? "GDBot: imported as " + nm : "GDBot: import failed",
+                        w.isOk() ? NotificationIcon::Success : NotificationIcon::Error);
+                    if (w.isOk() && done) done();
+                });
+        }
+    } // namespace act
+
+} // namespace gdbot
