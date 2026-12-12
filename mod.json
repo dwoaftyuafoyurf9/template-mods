@@ -8,9 +8,9 @@
 		"mac": "2.2091",
 		"ios": "2.2091"
 	},
-	"version": "v1.0.0",
+	"version": "v1.1.0",
 	"id": "teto.gdbot",
-	"name": "GD Bot",
+	"name": "Teto's GD Bot",
 	"developer": "TinyZoink",
 	"description": "hmm",
 	"settings": {
