@@ -1,0 +1,17 @@
+{
+    "geode": "6.1.0",
+    "gd": { "android": "2.2091", "win": "2.2091" },
+    "id": "beatgen.beatgen",
+    "name": "Beat Generator",
+    "version": "v1.0.1",
+    "developer": "BeatGen",
+    "description": "Builds a level on the beat from your song's BPM.",
+    "settings": {
+        "bpm": { "type": "int", "name": "Song BPM", "default": 130, "min": 40, "max": 300 },
+        "offset-ms": { "type": "int", "name": "First beat offset (ms)", "default": 0, "min": 0, "max": 60000 },
+        "length": { "type": "int", "name": "Level length (seconds)", "default": 60, "min": 10, "max": 300 },
+        "seed": { "type": "int", "name": "Seed (change for a new layout)", "default": 1, "min": 0, "max": 999999 },
+        "orbs": { "type": "bool", "name": "Orb jumps", "default": true },
+        "ship": { "type": "bool", "name": "Ship corridors", "default": true }
+    }
+}
