@@ -1,17 +1,18 @@
 {
     "geode": "6.1.0",
-    "gd": { "android": "2.2091", "win": "2.2091" },
-    "id": "beatgen.beatgen",
-    "name": "Beat Generator",
-    "version": "v1.0.1",
-    "developer": "BeatGen",
-    "description": "Builds a level on the beat from your song's BPM.",
+    "gd": { "win": "2.2091", "android": "2.2091", "mac": "2.2091", "ios": "2.2091" },
+    "id": "yourname.subtick-window",
+    "name": "Subtick Window",
+    "version": "v2.0.0",
+    "developer": "YourName",
+    "description": "Records a run and measures every input window in 0.001 frames.",
+    "incompatibilities": {
+        "syzzi.click_between_frames": { "version": "*", "platforms": ["win", "android", "mac", "ios"] }
+    },
+    "dependencies": { "geode.node-ids": ">=v1.0.0" },
     "settings": {
-        "bpm": { "type": "int", "name": "Song BPM", "default": 130, "min": 40, "max": 300 },
-        "offset-ms": { "type": "int", "name": "First beat offset (ms)", "default": 0, "min": 0, "max": 60000 },
-        "length": { "type": "int", "name": "Level length (seconds)", "default": 60, "min": 10, "max": 300 },
-        "seed": { "type": "int", "name": "Seed (change for a new layout)", "default": 1, "min": 0, "max": 999999 },
-        "orbs": { "type": "bool", "name": "Orb jumps", "default": true },
-        "ship": { "type": "bool", "name": "Ship corridors", "default": true }
+        "record-key": { "type": "keybind", "name": "Record / Stop", "default": "F6" },
+        "lookahead": { "type": "int", "name": "Survive after input (ticks)", "default": 120, "min": 10, "max": 2400 },
+        "exact": { "type": "bool", "name": "Check every 0.001 (slow)", "default": false }
     }
 }
