@@ -14,56 +14,8 @@
 	"developer": "Teto",
 	"description": "very good bot I guess",
 	"settings": {
-		"mode": {
-			"type": "string",
-			"name": "Mode",
-			"description": "Off, Record or Replay. Applies the next time you enter a level.",
-			"default": "Off",
-			"one-of": [
-				"Off",
-				"Record",
-				"Replay"
-			]
-		},
-		"macro-name": {
-			"type": "string",
-			"name": "Macro name",
-			"description": "File name (letters, numbers, - and _). Saved in this mod's save folder under macros/.",
-			"default": "macro1"
-		},
-		"speedhack": {
-			"type": "float",
-			"name": "Speedhack",
-			"description": "Game speed multiplier. 1.0 is normal. Also editable in the in-level panel.",
-			"default": 1.0,
-			"min": 0.01,
-			"max": 10.0
-		},
-		"correction": {
-			"type": "bool",
-			"name": "Position/velocity correction",
-			"description": "During replay, snap the player back to the recorded X/Y position and velocity if it drifts.",
-			"default": true
-		},
-		"tolerance": {
-			"type": "float",
-			"name": "Correction tolerance",
-			"description": "Max allowed position drift (in units) before correction kicks in.",
-			"default": 0.01,
-			"min": 0.0,
-			"max": 5.0
-		},
-		"autosave": {
-			"type": "bool",
-			"name": "Autosave",
-			"description": "Automatically save the macro while recording, on death, on level complete and on quit.",
-			"default": true
-		},
-		"show-status": {
-			"type": "bool",
-			"name": "Show status text",
-			"description": "Show the small REC/PLAY text while playing. Hidden by default; also toggled with the HUD button in the pause-menu panel.",
-			"default": false
-		}
-	}
+    "open-menu": { "type": "keybind", "name": "Open menu", "default": "Tab", "category": "universal" },
+    "noclip-from": { "type": "int", "name": "Noclip from percent", "default": 0, "min": 0, "max": 100 },
+    "speed": { "type": "float", "name": "Speedhack value", "default": 0.5, "min": 0.1, "max": 3.0 }
+  }
 }
